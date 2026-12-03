@@ -3,7 +3,7 @@ src=".github/repo_icon.png" alt="App icon">
 
 # FlorisBoard Suggestions [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
 
-A personal fork of [FlorisBoard](https://github.com/florisboard/florisboard), the free and open-source keyboard for Android 8.0+ devices. This fork adds on-device word suggestions, an adjustable keyboard height, larger emoji page controls, QWERTY long-press hints, an option to start with the Smartbar actions closed, and an adjustable bottom bar.
+A personal fork of [FlorisBoard](https://github.com/florisboard/florisboard), the free and open-source keyboard for Android 8.0+ devices. This fork adds on-device word suggestions with auto-correct, an adjustable keyboard height, larger emoji page controls, QWERTY long-press hints, a fix for text duplication in Firefox, an option to start with the Smartbar actions closed, a show/hide mic button setting, and an adjustable bottom bar.
 
 > [!IMPORTANT]
 > This is an unofficial fork. It is not affiliated with or endorsed by the FlorisBoard project, and it is not published to any app store. For the official keyboard, releases and support, please use the [upstream project](https://github.com/florisboard/florisboard).
@@ -16,7 +16,12 @@ A personal fork of [FlorisBoard](https://github.com/florisboard/florisboard), th
 - Capitalization follows what you typed (`Hel` suggests `Hello`, `HEL` suggests `HELLO`).
 - Turn on **Display suggestions** in the app settings. It is off by default.
 
-**Limitations:** English only. This is word completion, not prediction: there is no next-word prediction, no learning from what you type, no autocorrect and no spell checking.
+**Limitations:** English only. There is no next-word prediction and no learning from what you type.
+
+### Auto-correct
+- A new **Auto-correct** toggle in Settings > Typing > Corrections. When enabled, pressing space replaces a clearly misspelled word with the top suggestion. Pressing backspace immediately afterwards undoes the correction and stops it from firing again on that word. It is off by default.
+- Correction is computed by a typo corrector using weighted Damerau-Levenshtein distance with costs for adjacent QWERTY keys and apostrophe insertion, so `woildnt` corrects to `wouldnt` rather than `wouldn't`.
+- Only words that are not in the dictionary are corrected. All-caps words and very short words are left alone.
 
 ### Keyboard height
 - A new **Keyboard height** slider (75% to 150%) in the keyboard settings scales the height of the keyboard rows and the smartbar.
@@ -28,12 +33,18 @@ A personal fork of [FlorisBoard](https://github.com/florisboard/florisboard), th
 
 ### QWERTY layout
 - Long-press hints: the top row shows `1`-`0` and the home row shows `@ # $ % & - + ( )`. Long-press a key to insert the hinted character. The existing accent popups are still available in the same popup.
-- The period key to the right of the space bar has `?` on long press, with a `?` hint on the key.
+- The period key to the right of the space bar offers `!` and `?` on long press, with a `?` hint on the key.
 - The keyboard now loads the QWERTY layout. Upstream's placeholder loader was hardcoded to a QWERTZ test layout. The layout is still fixed and is not chosen by language.
+
+### Editor compatibility
+- Typing in Firefox no longer duplicates text (for example "the" becoming "thehe"). Edits are sent as cursor-relative operations (`setComposingText` / `deleteSurroundingText` / `commitText`) instead of rewriting a region by absolute offsets, so they stay correct in editors that apply them asynchronously. The editor only trusts a composing region it created itself.
+- `onUpdateSelection()` is handled again alongside `onUpdateCursorAnchorInfo()`, so the cursor is tracked correctly in editors that report invalid (`-1`) anchor info, as Firefox does.
 
 ### Smartbar
 - A new **Start with actions closed** setting (Settings > Smartbar) opens the keyboard on the suggestions row instead of the actions row. You can still open the actions with the arrow at the start of the Smartbar, and selecting text still opens them. The setting only appears with the default layout, where suggestions and actions share one row.
 - Opening or closing the actions row by hand is kept until the suggestions or the text selection change. It is no longer overridden every time the keyboard updates.
+- A new **Show voice input button** setting (Settings > Smartbar) shows or hides the sticky mic button. With it hidden, the sticky slot falls back to the next available action. It is on by default.
+- In the dark themes, the actions-row arrow is now white on a black circle so it is visible on dark backgrounds.
 
 ### Bottom bar
 - Android draws a bar below the keyboard with a hide-keyboard arrow and a keyboard switcher button. Its height and buttons cannot be changed, so this fork hides it and draws its own bar in the docked keyboard.
