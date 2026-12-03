@@ -30,6 +30,7 @@ import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardFileStorage
 import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardItem
 import dev.patrickgold.florisboard.ime.editor.FlorisEditorInfo
 import dev.patrickgold.florisboard.ime.editor.ImeOptions
+import org.k3lp.runtime.K3Content
 import org.k3lp.runtime.K3Editor
 import org.k3lp.runtime.K3SurroundingText
 import org.k3lp.runtime.K3TextRange
@@ -43,27 +44,29 @@ open class ImeEditor(
 ) : K3Editor {
     fun getSurroundingText(charsBefore: Int, charsAfter: Int): K3SurroundingText {
         val ic = ic.get() ?: return K3SurroundingText.Empty
-        // TODO maybe use eet for getSurroundingText??
-//        val eet = ic.getExtractedText(
-//            ExtractedTextRequest().apply {
-//                token = -1
-//                flags = 0
-//                hintMaxLines = 10
-//                hintMaxChars = 10000
-//            },
-//            0,
-//        )
-//        eet.
         val textBeforeCursor = ic.getTextBeforeCursor(charsBefore, 0) ?: return K3SurroundingText.Empty
         val textAfterCursor = ic.getTextAfterCursor(charsAfter, 0) ?: return K3SurroundingText.Empty
         val textSelected = ic.getSelectedText(0) ?: ""
-        //val surroundingText = TextUtils.concat(textBeforeCursor, textSelected, textAfterCursor)
         return K3SurroundingText(
             textBefore = textBeforeCursor.toString(),
             textSelected = textSelected.toString(),
             textAfter = textAfterCursor.toString(),
         )
     }
+
+    /**
+     * The content the next [replaceText] call starts from, set by the controller right before an edit. Lets
+     * [replaceText] send only cursor-relative changes instead of rewriting a region by absolute offsets, which some
+     * editors (Firefox/GeckoView) apply incorrectly, duplicating text (e.g. typing "the" gives "thehe").
+     */
+    var editBase: K3Content? = null
+
+    /**
+     * The composing region this editor created itself with `setComposingText`, or null. Only this region is trusted
+     * to exist in the app: Firefox/GeckoView may ignore `setComposingRegion`, so a region set that way is never
+     * assumed to be active.
+     */
+    private var ownComposition: K3TextRange? = null
 
     // TODO this function is very heavy => we need to optimize k3lp to provide:
     //  insertAtSelection() (for simple appends)
@@ -76,12 +79,76 @@ open class ImeEditor(
         newComposition: K3TextRange?,
     ) {
         val ic = ic.get() ?: return
+        val base = editBase
+        editBase = null
+        val ops = base?.let { planRelativeEditOrNull(it, range, text, newSelection, newComposition) }
+        if (ops != null) {
+            ic.beginBatchEdit()
+            if (!isOwnComposition(base)) {
+                // We did not compose anything ourselves, but the app may still have a composition (e.g. one set with
+                // setComposingRegion that it did or did not apply). Finish it so the operations below apply to plain
+                // text. This is a no-op if nothing is being composed.
+                ic.finishComposingText()
+            }
+            for (op in ops) {
+                when (op) {
+                    EditOp.FinishComposing -> ic.finishComposingText()
+                    is EditOp.DeleteBefore -> ic.deleteSurroundingText(op.count, 0)
+                    is EditOp.Commit -> ic.commitText(op.text, 1)
+                    is EditOp.SetComposing -> ic.setComposingText(op.text, 1)
+                }
+            }
+            ic.endBatchEdit()
+            ownComposition = if (ops.lastOrNull() is EditOp.SetComposing) newComposition else null
+            return
+        }
+        ownComposition = null
         ic.beginBatchEdit()
         ic.setComposingRegion(range.first, range.last + 1)
         ic.commitText(text, 1)
         ic.setSelection(newSelection.start, newSelection.end)
         setComposition(newComposition)
         ic.endBatchEdit()
+    }
+
+    /**
+     * Returns the relative operations for a [replaceText] call, or null if the edit is not a plain "replace the text
+     * before the cursor, cursor ends after the new text" edit starting from [base].
+     */
+    private fun planRelativeEditOrNull(
+        base: K3Content,
+        range: IntRange,
+        text: String,
+        newSelection: K3TextRange,
+        newComposition: K3TextRange?,
+    ): List<EditOp>? {
+        val oldText = base.surroundingText.textBefore
+        val cursor = base.selection.min
+        if (base.selection.isNotCollapsed() || range.first != base.offset || range.last + 1 != cursor) return null
+        if (oldText.length != cursor - base.offset) return null
+        val newCursor = range.first + text.length
+        if (newSelection.isNotCollapsed() || newSelection.start != newCursor) return null
+        val oldComposingStart = base.composition
+            ?.takeIf { isOwnComposition(base) && it.end == cursor && it.start >= base.offset }
+            ?.let { it.start - base.offset }
+        val newComposingStart = newComposition?.takeIf { !it.isCollapsed() }?.let {
+            if (it.end != newCursor || it.start < range.first) return null
+            it.start - range.first
+        }
+        return planRelativeEdit(oldText, oldComposingStart, text, newComposingStart)
+    }
+
+    private fun isOwnComposition(base: K3Content): Boolean {
+        val composition = base.composition ?: return false
+        return !composition.isCollapsed() && composition == ownComposition
+    }
+
+    /**
+     * Forgets the composing region this editor created, e.g. because the cursor moved for reasons other than our own
+     * edits, after which the app may have finished the composition on its own.
+     */
+    fun invalidateOwnComposition() {
+        ownComposition = null
     }
 
     fun deleteSurroundingText(charsBefore: Int, charsAfter: Int) {
@@ -118,6 +185,7 @@ open class ImeEditor(
             null,
         )
         ic.finishComposingText()
+        ownComposition = null
         val flags = InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
         return InputConnectionCompat.commitContent(ic, info.base, inputContentInfo, flags, null)
     }
@@ -125,6 +193,7 @@ open class ImeEditor(
     fun performSelectAll(): Boolean {
         val ic = ic.get() ?: return false
         ic.finishComposingText()
+        ownComposition = null
         return if (info.isRawInputEditor) {
             sendDownUpKeyEvent(KeyEvent.KEYCODE_A, meta(ctrl = true))
         } else {
@@ -218,6 +287,8 @@ open class ImeEditor(
 
     override fun setComposition(newComposition: K3TextRange?) {
         val ic = ic.get() ?: return
+        if (newComposition != null && newComposition == ownComposition) return
+        ownComposition = null
         if (newComposition == null || newComposition.isCollapsed()) {
             ic.finishComposingText()
         } else {

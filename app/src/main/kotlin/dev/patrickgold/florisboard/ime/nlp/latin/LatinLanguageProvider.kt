@@ -17,6 +17,7 @@
 package dev.patrickgold.florisboard.ime.nlp.latin
 
 import android.content.Context
+import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.appContext
 import dev.patrickgold.florisboard.ime.core.Subtype
 import dev.patrickgold.florisboard.ime.nlp.SpellingProvider
@@ -24,6 +25,7 @@ import dev.patrickgold.florisboard.ime.nlp.SpellingResult
 import dev.patrickgold.florisboard.ime.keyboard3.extractWordForCompletion
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.SuggestionProvider
+import dev.patrickgold.florisboard.ime.nlp.WordSuggestionCandidate
 import dev.patrickgold.florisboard.lib.devtools.flogDebug
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,10 +44,14 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
     }
 
     private val appContext by context.appContext()
+    private val prefs by FlorisPreferenceStore
 
     private val wordData = guardedByLock { mutableMapOf<String, Int>() }
     // Rebuilt after the dictionary loads. Guarded by [wordData]'s lock.
     private var suggester: PrefixSuggester = PrefixSuggester(emptyMap())
+    private var corrector: TypoCorrector = TypoCorrector(emptyMap())
+    // Lowercase words whose auto-correction the user undid. Guarded by [wordData]'s lock.
+    private val rejectedCorrections = mutableSetOf<String>()
     private val wordDataSerializer = MapSerializer(String.serializer(), Int.serializer())
 
     override val providerId = ProviderId
@@ -78,6 +84,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 val jsonData = Json.decodeFromString(wordDataSerializer, rawData)
                 wordData.putAll(jsonData)
                 suggester = PrefixSuggester(wordData)
+                corrector = TypoCorrector(wordData)
             }
         }
     }
@@ -110,8 +117,34 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         isPrivateSession: Boolean,
     ): List<SuggestionCandidate> {
         val typed = extractWordForCompletion(content.surroundingText.textBefore)
+        val autoCorrectEnabled = prefs.correction.autoCorrect.get()
         return wordData.withLock {
-            suggester.suggest(typed, maxCandidateCount, sourceProvider = this@LatinLanguageProvider)
+            val completions = suggester.suggest(typed, maxCandidateCount, sourceProvider = this@LatinLanguageProvider)
+            val correction = corrector.correct(typed) ?: return@withLock completions
+            val isAutoCorrection = autoCorrectEnabled && typed.lowercase() !in rejectedCorrections
+            buildList {
+                add(
+                    WordSuggestionCandidate(
+                        text = correction,
+                        confidence = 1.0,
+                        isEligibleForAutoCommit = isAutoCorrection,
+                        sourceProvider = this@LatinLanguageProvider,
+                    )
+                )
+                completions.filterTo(this) { !it.text.toString().equals(correction, ignoreCase = true) }
+            }.take(maxCandidateCount)
+        }
+    }
+
+    override suspend fun findAutoCorrection(subtype: Subtype, word: String): String? {
+        return wordData.withLock {
+            if (word.lowercase() in rejectedCorrections) null else corrector.correct(word)
+        }
+    }
+
+    override suspend fun rejectAutoCorrection(subtype: Subtype, word: String) {
+        wordData.withLock {
+            rejectedCorrections.add(word.lowercase())
         }
     }
 

@@ -153,6 +153,17 @@ interface SuggestionProvider : NlpProvider {
     suspend fun notifySuggestionAccepted(subtype: Subtype, candidate: SuggestionCandidate)
 
     /**
+     * Returns the word that [word] should be automatically replaced with when the user finishes it (e.g. by typing a
+     * space), or null if it should be kept as is. Only clear misspellings should return a correction.
+     */
+    suspend fun findAutoCorrection(subtype: Subtype, word: String): String? = null
+
+    /**
+     * Called when the user undid an automatic correction of [word]. The provider should not auto-correct [word] again.
+     */
+    suspend fun rejectAutoCorrection(subtype: Subtype, word: String) {}
+
+    /**
      * Is called when a previously automatically accepted suggestion has been reverted by the user with backspace. This
      * is purely a notification about an event and can safely be ignored if not needed.
      *

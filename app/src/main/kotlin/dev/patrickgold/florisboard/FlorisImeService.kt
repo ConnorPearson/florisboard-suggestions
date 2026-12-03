@@ -383,16 +383,33 @@ class FlorisImeService : LifecycleInputMethodService() {
     }
 
     override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo?) {
-        if (cursorAnchorInfo == null) {
-            return
-        }
-        val newSelection = K3TextRange(
-            start = cursorAnchorInfo.selectionStart,
-            end = cursorAnchorInfo.selectionEnd,
-        )
-        flogInfo { "new=$newSelection" }
+        if (cursorAnchorInfo == null) return
+        val start = cursorAnchorInfo.selectionStart
+        val end = cursorAnchorInfo.selectionEnd
+        flogInfo { "new=$start..$end" }
+        // Some editors (e.g. Firefox/GeckoView) report -1 when the selection is unknown. Treating that as a real
+        // position desyncs the input state, so ignore it and rely on onUpdateSelection() instead.
+        if (start < 0 || end < 0) return
         imeController.updateStateBlocking {
-            handleUpdateSelection(newSelection)
+            handleUpdateSelection(K3TextRange(start, end))
+        }
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        flogInfo { "new=$newSelStart..$newSelEnd composing=$candidatesStart..$candidatesEnd" }
+        // Also listen here, as not all editors send valid cursor anchor info. Updates already reported through
+        // onUpdateCursorAnchorInfo() will match the expected content and be deduplicated.
+        if (newSelStart < 0 || newSelEnd < 0) return
+        imeController.updateStateBlocking {
+            handleUpdateSelection(K3TextRange(newSelStart, newSelEnd))
         }
     }
 

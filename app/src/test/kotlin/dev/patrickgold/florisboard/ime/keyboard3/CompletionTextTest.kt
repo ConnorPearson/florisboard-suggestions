@@ -89,4 +89,19 @@ class CompletionTextTest : FunSpec({
             out.length shouldBe "xx yy ".length + "zebra ".length
         }
     }
+
+    context("revertAutoCorrection") {
+        test("restores the typed word without the space") {
+            revertAutoCorrection("I wouldnt ", "woildnt", "wouldnt") shouldBe "I woildnt"
+            revertAutoCorrection("wouldnt ", "woildnt", "wouldnt") shouldBe "woildnt"
+        }
+        test("keeps capitalization of the original") {
+            revertAutoCorrection("The ", "Teh", "The") shouldBe "Teh"
+        }
+        test("returns null if the text no longer ends with the correction") {
+            revertAutoCorrection("I wouldnt", "woildnt", "wouldnt") shouldBe null
+            revertAutoCorrection("I wouldnt x", "woildnt", "wouldnt") shouldBe null
+            revertAutoCorrection("", "woildnt", "wouldnt") shouldBe null
+        }
+    }
 })

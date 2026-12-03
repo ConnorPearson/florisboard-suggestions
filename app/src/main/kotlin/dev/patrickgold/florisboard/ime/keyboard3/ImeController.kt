@@ -93,6 +93,9 @@ class ImeController(
     private val breakIterators = BreakIterators()
     private val expectedContentQueue = ExpectedContentQueue()
     private var emitInterceptor = AtomicReference<EmitInterceptor?>(null)
+    private var autoCorrector = AtomicReference<AutoCorrector?>(null)
+    // The last automatic correction, kept so that a directly following backspace can undo it.
+    private var lastAutoCorrection: AutoCorrection? = null
 
     val activeTouchModelOptions = combine<Any, TouchModelOptions>(
         prefs.keyboard.numberRow.asFlow(),
@@ -177,6 +180,10 @@ class ImeController(
 
     fun setEmitInterceptor(interceptor: EmitInterceptor?) {
         emitInterceptor.store(interceptor)
+    }
+
+    fun setAutoCorrector(corrector: AutoCorrector?) {
+        autoCorrector.store(corrector)
     }
 
     fun snapshotState(): ImeState = activeState.value
@@ -295,6 +302,7 @@ class ImeController(
             )
             resetContent(initialSelection, initialSurrounding)
             expectedContentQueue.clear()
+            lastAutoCorrection = null
         }
 
         fun handleUpdateSelection(newSelection: K3TextRange) {
@@ -303,6 +311,9 @@ class ImeController(
                 flogDebug { "DEDUPLICATED!!1" }
                 return
             }
+            // The cursor moved for a reason other than our own edits, so the correction can no longer be undone.
+            lastAutoCorrection = null
+            state.editor.invalidateOwnComposition()
             resetContent(newSelection, state.editor.getSurroundingText(50, 10))
             expectedContentQueue.push(state.content)
         }
@@ -317,12 +328,15 @@ class ImeController(
         }
 
         override fun emitText(value: K3String) {
-            super.emitText(value)
+            if (value == SPACE_SEQ && tryAutoCorrect()) return
+            lastAutoCorrection = null
+            withEditBase { super.emitText(value) }
             expectedContentQueue.push(state.content)
             reevaluateInputShiftState()
         }
 
         override fun emitDescriptor(descriptor: K3Descriptor) {
+            if (descriptor != ImeActions.Backspace) lastAutoCorrection = null
             val windowController = FlorisImeService.windowControllerOrNull()
             when (descriptor) {
                 // TODO once k3lp supports this remove
@@ -428,7 +442,8 @@ class ImeController(
         }
 
         override fun emitBackspace() {
-            super.emitBackspace()
+            if (tryRevertAutoCorrection()) return
+            withEditBase { super.emitBackspace() }
             expectedContentQueue.push(state.content)
         }
 
@@ -488,6 +503,7 @@ class ImeController(
         }
 
         fun emitCandidate(candidate: SuggestionCandidate) {
+            lastAutoCorrection = null
 //            scope.launch {
 //                candidate.sourceProvider?.notifySuggestionAccepted(subtypeManager.activeSubtype, candidate)
 //            }
@@ -528,10 +544,72 @@ class ImeController(
                 emitText("$text ".asK3String())
                 return true
             }
-            // Replace the partial word in the model and the editor in a single edit, so the internal input context
-            // stays in sync (deleting via the editor directly leaves the stale word in inputContext).
-            val textBefore = content.surroundingText.textBefore
-            val newTextBefore = applyCompletion(textBefore, text)
+            replaceTextBefore(applyCompletion(content.surroundingText.textBefore, text))
+            return true
+        }
+
+        /**
+         * Replaces the word before the cursor with its auto-correction followed by a space, if auto-correct is
+         * enabled, the editor is a normal text field and the word is clearly misspelled.
+         *
+         * @return True if the correction was applied (including the space), false if the space still needs emitting.
+         */
+        private fun tryAutoCorrect(): Boolean {
+            val corrector = autoCorrector.load() ?: return false
+            val info = state.editor.info
+            if (!prefs.correction.autoCorrect.get() ||
+                !info.isRichInputEditor ||
+                info.inputAttributes.type != InputAttributes.Type.TEXT ||
+                state.flags.keyVariation != KeyVariation.NORMAL ||
+                state.content.selection.isNotCollapsed()
+            ) {
+                return false
+            }
+            val textBefore = state.content.surroundingText.textBefore
+            val word = extractWordForCompletion(textBefore)
+            if (word.isEmpty() || word.length == textBefore.length && state.content.offset > 0) {
+                // Either no word, or the word may continue beyond the text we know about
+                return false
+            }
+            val correction = corrector.findCorrection(word) ?: return false
+            if (correction == word) return false
+            replaceTextBefore(applyCompletion(textBefore, correction))
+            lastAutoCorrection = AutoCorrection(
+                original = word,
+                corrected = correction,
+                cursor = state.content.selection.min,
+            )
+            return true
+        }
+
+        /**
+         * Undoes the last auto-correction if the cursor is still directly after it, restoring the word as typed
+         * (without the space) and telling the auto-corrector not to correct that word again.
+         *
+         * @return True if a correction was undone, false if the backspace still needs emitting.
+         */
+        private fun tryRevertAutoCorrection(): Boolean {
+            val correction = lastAutoCorrection ?: return false
+            lastAutoCorrection = null
+            val content = state.content
+            if (content.selection.isNotCollapsed() || content.selection.min != correction.cursor) return false
+            val newTextBefore = revertAutoCorrection(
+                content.surroundingText.textBefore,
+                correction.original,
+                correction.corrected,
+            ) ?: return false
+            replaceTextBefore(newTextBefore)
+            autoCorrector.load()?.rejectCorrection(correction.original)
+            return true
+        }
+
+        /**
+         * Replaces the known text before the cursor with [newTextBefore] in the model and the editor in a single edit,
+         * so the internal input context stays in sync (deleting via the editor directly leaves the stale word in
+         * inputContext).
+         */
+        private fun replaceTextBefore(newTextBefore: String) {
+            val content = state.content
             val newSurroundingText = content.surroundingText.copy(textBefore = newTextBefore)
             val range = content.offset..<content.selection.min
             val newSelection = K3TextRange(content.offset + newTextBefore.length)
@@ -544,10 +622,23 @@ class ImeController(
                     inputContext = newTextBefore.asK3String(),
                 ),
             )
-            state.editor.replaceText(range, newTextBefore, newSelection, newComposition)
+            withEditBase(content) { state.editor.replaceText(range, newTextBefore, newSelection, newComposition) }
             expectedContentQueue.push(state.content)
             reevaluateInputShiftState()
-            return true
+        }
+
+        /**
+         * Runs [block] with [ImeEditor.editBase] set to [base], so that the editor can turn the edit [block] makes
+         * into cursor-relative changes. Always cleared afterwards, so it can never apply to an unrelated edit.
+         */
+        private inline fun withEditBase(base: K3Content = state.content, block: () -> Unit) {
+            val editor = state.editor
+            editor.editBase = base
+            try {
+                block()
+            } finally {
+                editor.editBase = null
+            }
         }
 
         override fun switchTouchLayer(newTouchLayerId: K3LayerId) {
@@ -660,6 +751,7 @@ class ImeController(
 
     companion object {
         private val NEWLINE_SEQ = "\n".asK3String()
+        private val SPACE_SEQ = " ".asK3String()
     }
 }
 
@@ -676,6 +768,24 @@ enum class OperationScope {
 fun interface EmitInterceptor {
     fun onEmit(value: K3StringOrDescriptor)
 }
+
+/**
+ * Looks up automatic spelling corrections for [ImeController]. Implementations are called on the input path and
+ * must return quickly.
+ */
+interface AutoCorrector {
+    /** Returns the word to replace [word] with, or null to keep it. */
+    fun findCorrection(word: String): String?
+
+    /** Called when the user undid the correction of [word], so it should not be corrected again. */
+    fun rejectCorrection(word: String)
+}
+
+private data class AutoCorrection(
+    val original: String,
+    val corrected: String,
+    val cursor: Int,
+)
 
 private class ExpectedContentQueue {
     private val list = mutableListOf<K3Content>()
@@ -717,4 +827,14 @@ fun extractWordForCompletion(textBefore: String): String {
  */
 fun applyCompletion(textBefore: String, suggestion: String): String {
     return textBefore.dropLast(extractWordForCompletion(textBefore).length) + suggestion + " "
+}
+
+/**
+ * Returns [textBefore] with the auto-correction [corrected] and its trailing space replaced by the [original] word, or
+ * null if [textBefore] does not end with the correction.
+ */
+fun revertAutoCorrection(textBefore: String, original: String, corrected: String): String? {
+    val applied = "$corrected "
+    if (!textBefore.endsWith(applied)) return null
+    return textBefore.dropLast(applied.length) + original
 }

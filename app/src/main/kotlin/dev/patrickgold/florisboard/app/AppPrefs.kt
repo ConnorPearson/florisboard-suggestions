@@ -157,6 +157,10 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
 
     val correction = Correction()
     inner class Correction {
+        val autoCorrect = boolean(
+            key = "correction__auto_correct",
+            default = false,
+        )
         val autoSpacePunctuation = boolean(
             key = "correction__auto_space_punctuation",
             default = false,
@@ -591,6 +595,10 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
             key = "smartbar__action_arrangement",
             default = QuickActionArrangement.Default,
             serializer = QuickActionArrangement.Serializer,
+        )
+        val showVoiceInputButton = boolean(
+            key = "smartbar__show_voice_input_button",
+            default = true,
         )
         val flipToggles = boolean(
             key = "smartbar__flip_toggles",

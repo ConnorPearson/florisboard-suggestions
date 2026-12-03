@@ -24,6 +24,7 @@ import dev.patrickgold.florisboard.clipboardManager
 import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardItem
 import dev.patrickgold.florisboard.ime.clipboard.provider.ItemType
 import dev.patrickgold.florisboard.ime.core.Subtype
+import dev.patrickgold.florisboard.ime.keyboard3.AutoCorrector
 import dev.patrickgold.florisboard.ime.media.emoji.EmojiSuggestionProvider
 import dev.patrickgold.florisboard.ime.nlp.latin.LatinLanguageProvider
 import dev.patrickgold.florisboard.ime.smartbar.SharedActionsAutoToggle
@@ -87,6 +88,17 @@ class NlpManager(context: Context) {
     var debugOverlayVersion = MutableStateFlow(0)
 
     init {
+        imeController.setAutoCorrector(object : AutoCorrector {
+            override fun findCorrection(word: String): String? = runBlocking {
+                val subtype = subtypeManager.activeSubtype
+                getSuggestionProvider(subtype).findAutoCorrection(subtype, word)
+            }
+
+            override fun rejectCorrection(word: String) = runBlocking {
+                val subtype = subtypeManager.activeSubtype
+                getSuggestionProvider(subtype).rejectAutoCorrection(subtype, word)
+            }
+        })
         clipboardManager.primaryClipFlow.collectLatestIn(scope) {
             assembleCandidates()
         }
