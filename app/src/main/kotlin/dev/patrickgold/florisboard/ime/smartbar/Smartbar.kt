@@ -58,8 +58,10 @@ import androidx.compose.ui.unit.dp
 import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.keyboard.FlorisImeSizing
+import dev.patrickgold.florisboard.ime.keyboard3.ImeActions
 import dev.patrickgold.florisboard.ime.keyboard3.LocalImeController
 import dev.patrickgold.florisboard.ime.nlp.NlpInlineAutofill
+import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickAction
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionButton
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionsRow
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.ToggleOverflowPanelAction
@@ -291,9 +293,12 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
     @Composable
     fun StickyAction() {
         val actionArrangement by prefs.smartbar.actionArrangement.collectAsState()
+        val showVoiceInputButton by prefs.smartbar.showVoiceInputButton.collectAsState()
+        val isVoiceInputHidden = !showVoiceInputButton &&
+            actionArrangement.stickyAction == QuickAction.InsertK3Descriptor(ImeActions.ExternalVoiceInput)
 
         val action = when {
-            actionArrangement.stickyAction != null -> {
+            actionArrangement.stickyAction != null && !isVoiceInputHidden -> {
                 actionArrangement.stickyAction
             }
 
@@ -309,7 +314,7 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(horizontal = 4.dp),
                 action = action,
             )
-        } else {
+        } else if (!isVoiceInputHidden) {
             Spacer(
                 modifier = Modifier
                     .padding(horizontal = 4.dp)

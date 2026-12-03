@@ -42,7 +42,7 @@ fun SmartbarScreen() {
     ) { contentPadding ->
         ScrollableScreenColumn(contentPadding) {
             SegmentedListColumn {
-                val count = 2
+                val count = 3
                 SwitchPreference(
                     prefs.smartbar.enabled,
                     shapes = ListItemDefaults.segmentedShapes(0, count),
@@ -54,6 +54,13 @@ fun SmartbarScreen() {
                     shapes = ListItemDefaults.segmentedShapes(1, count),
                     title = stringRes(R.string.pref__smartbar__layout__label),
                     entries = enumDisplayEntriesOf(SmartbarLayout::class),
+                    enabledIf = { prefs.smartbar.enabled isEqualTo true },
+                )
+                SwitchPreference(
+                    prefs.smartbar.showVoiceInputButton,
+                    shapes = ListItemDefaults.segmentedShapes(2, count),
+                    title = stringRes(R.string.pref__smartbar__show_voice_input_button__label),
+                    summary = stringRes(R.string.pref__smartbar__show_voice_input_button__summary),
                     enabledIf = { prefs.smartbar.enabled isEqualTo true },
                 )
             }
