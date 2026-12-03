@@ -225,8 +225,8 @@
         <key id="equal-numeric" output="=" width="1.9" />
         <key id="period-numeric" output="." width="1.1" />
 
-        <!-- period key right of the space bar, with ? on long press -->
-        <key id="period-touch" output="." longPressKeyIds="question" longPressDefaultKeyId="question" />
+        <!-- period key right of the space bar, with ! and ? on long press -->
+        <key id="period-touch" output="." longPressKeyIds="bang question" longPressDefaultKeyId="question" />
         <key id="enter-numeric" output="@k3:action/enter" width="1.8" />
         <key id="0-numeric" width="3" output="0" />
         <key id="1-numeric" width="3" output="1" />
